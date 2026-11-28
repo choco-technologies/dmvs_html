@@ -48,6 +48,9 @@ static bool displayed(const node_t* n)
 
 static bool positioned(const style_t* st) { return st->position != POSITION_STATIC; }
 
+#define BACKDROP_OPAQUE_BLUR    (10 * U)            /* backdrop-filter: blur() at least this ... */
+#define BACKDROP_OPAQUE_ALPHA   192u                /* ... behind a background at least this opaque: painted opaque */
+
 static bool clips(const style_t* st)
 {
     return st->overflow_x != OVERFLOW_VISIBLE || st->overflow_y != OVERFLOW_VISIBLE;
@@ -428,6 +431,11 @@ static void paint_box(painter_t* p, const style_t* st, dmvsi_rect_t r, const int
     if ((st->background >> 24) != 0 && st != p->canvas && !covered)
     {
         paint.color = st->background;
+        /* backdrop-filter: blur() is not drawn (what is behind is not known while the page is converted): what a strong blur
+         * leaves of it behind a nearly opaque background is a faint, even tint - the background is painted opaque instead of
+         * letting what is behind show through sharp */
+        if (st->backdrop_blur >= BACKDROP_OPAQUE_BLUR && (paint.color >> 24) >= BACKDROP_OPAQUE_ALPHA)
+            paint.color |= 0xFF000000u;
         fill(p, r, radius, &paint, st);
     }
     if (st->background_url != NULL && st != p->canvas && !p->shadow)
@@ -812,12 +820,65 @@ int32_t scroll_height(const node_t* n)
     return (extent > content_h) ? extent : content_h;
 }
 
+/* A baked element (bake.c): one image of its border box; true when it was (nothing else of it is painted) */
+static bool paint_baked(painter_t* p, const node_t* n)
+{
+    if (p->shadow || !bake_wanted(n))
+        return false;
+    dmvsi_image_t im;
+    memset(&im, 0, sizeof(im));
+    int32_t margin = bake_margin(n);
+    im.rect = border_box(p, n);
+    im.rect.x -= margin;
+    im.rect.y -= margin;
+    im.rect.w += 2 * margin;
+    im.rect.h += 2 * margin;
+    im.path = bake_export(p->c, n, margin);
+    if (im.path == NULL)
+        return false;
+    check(p, dmvsi_add_image(p->c->doc, &im));
+    return true;
+}
+
+/* A child of n baked into an opaque image (bake.c) that covers n's whole border box: n's background is never seen */
+static bool background_hidden(const node_t* n)
+{
+    for (const node_t* k = n->first; k != NULL; k = k->next)
+    {
+        if (k->kind != NODE_ELEMENT || k->style == NULL || !bake_wanted(k) || !bake_opaque(k))
+            continue;
+        if (k->box.ax <= n->box.ax && k->box.ay <= n->box.ay && k->box.ax + k->box.w >= n->box.ax + n->box.w &&
+            k->box.ay + k->box.h >= n->box.ay + n->box.h)
+            return true;
+    }
+    return false;
+}
+
 static void paint_inner(painter_t* p, node_t* n, uint32_t depth)
 {
     style_t* st = n->style;
+    if (paint_baked(p, n))
+        return;
     dmvsi_rect_t r = border_box(p, n);
     if (!(n->parent != NULL && n->parent->kind == NODE_DOCUMENT && p->c->options->root == NULL))
-        paint_decoration(p, st, r, n->box.b);       /* The root's is the canvas's (paint_page) */
+    {
+        if (background_hidden(n))
+        {
+            /* Its background under an opaque baked child: only its border and shadows */
+            style_t* bare = arena_alloc(&p->c->arena, sizeof(*bare));
+            if (bare != NULL)
+            {
+                memcpy(bare, st, sizeof(*bare));
+                bare->background = 0;
+                bare->background_image = NULL;
+                bare->background_url = NULL;
+                bare->layer_count = 0;
+                paint_decoration(p, bare, r, n->box.b);       /* The root's is the canvas's (paint_page) */
+            }
+        }
+        else
+            paint_decoration(p, st, r, n->box.b);       /* The root's is the canvas's (paint_page) */
+    }
     if (node_is(n, "img"))
         paint_image(p, n);
     else if (node_is(n, "svg"))
@@ -936,6 +997,11 @@ static void paint_flow_element(painter_t* p, node_t* k, uint32_t depth)
     if (outer_done)
         paint_outer_shadows(p, k->style, border_box(p, k));
     bool dynamic = begin_dynamic(p, k);
+    if (paint_baked(p, k))
+    {
+        end_dynamic(p, dynamic);
+        return;
+    }
     if (clips(k->style))
     {
         paint_inner(p, k, depth + 1U);

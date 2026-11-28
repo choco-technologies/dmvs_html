@@ -747,6 +747,31 @@ static gradient_t* parse_gradient(conv_t* c, const char* v, const units_t* u, ui
     return (g->count >= 2U) ? g : NULL;
 }
 
+/* Every gradient of a list of background layers (split at the commas between them), the first on top */
+static void parse_layers(conv_t* c, style_t* st, const char* v, const units_t* u)
+{
+    st->layer_count = 0;
+    const char* start = v;
+    int depth = 0;
+    size_t length = strlen(v);
+    for (size_t i = 0; i <= length; i++)
+    {
+        char ch = v[i];
+        if (ch == '(')
+            depth++;
+        else if (ch == ')' && depth > 0)
+            depth--;
+        if ((ch == ',' && depth == 0) || ch == '\0')
+        {
+            char* layer = arena_strndup(&c->arena, start, (size_t)(v + i - start));
+            gradient_t* g = (layer != NULL) ? parse_gradient(c, layer, u, st->color) : NULL;
+            if (g != NULL && st->layer_count < MAX_BG_LAYERS)
+                st->layers[st->layer_count++] = g;
+            start = v + i + 1;
+        }
+    }
+}
+
 /* ---- Shadows, filters, transforms ---- */
 
 /* One shadow of a list: [inset] x y [blur [spread]] [color] */
@@ -861,9 +886,30 @@ static void parse_transform(style_t* st, const char* v, const units_t* u)
     const char* s = skip(v);
     st->translate_x = len_px(0);
     st->translate_y = len_px(0);
+    st->rotate = 0;
     while (*s != '\0')
     {
         s = skip(s);
+        if (word_is(s, "rotate") || word_is(s, "rotatez"))
+        {
+            const char* q = strchr(s, '(');
+            int64_t a;
+            if (q != NULL && (q = skip(q + 1), number(&q, &a)))
+            {
+                if (word_is(q, "turn"))
+                    a *= 360;
+                else if (word_is(q, "rad"))
+                    a = a * 180000 / 3141593;
+                else if (word_is(q, "grad"))
+                    a = a * 9 / 10;
+                st->rotate += (int32_t)(a / 10);
+            }
+            const char* close = (q != NULL) ? strchr(q, ')') : NULL;
+            if (close == NULL)
+                return;
+            s = close + 1;
+            continue;
+        }
         bool x = word_is(s, "translatex"), y = word_is(s, "translatey"), both = word_is(s, "translate") || word_is(s, "translate3d");
         const char* open = strchr(s, '(');
         if (open == NULL)
@@ -1553,6 +1599,18 @@ static void border_shorthand(apply_t* a, const char* v, int side)
 static void font_shorthand(apply_t* a, const char* v)
 {
     const char* s = skip(v);
+    if (word_is(s, "inherit") && a->parent != NULL)
+    {
+        /* Every font property the parent's (a form control's font: inherit) */
+        const style_t* pa = a->parent;
+        a->st->font_family = pa->font_family;
+        a->st->font_size = pa->font_size;
+        a->st->font_weight = pa->font_weight;
+        a->st->italic = pa->italic;
+        a->st->line_height_kind = pa->line_height_kind;
+        a->st->line_height = pa->line_height;
+        return;
+    }
     for (int k = 0; k < 4; k++)
     {
         if (word_is(s, "italic") || word_is(s, "oblique"))
@@ -1979,6 +2037,7 @@ static void apply(apply_t* a, const char* name, const char* v)
     {
         st->background_image = parse_gradient(a->c, v, &a->u, st->color);
         st->background_url = parse_url(a->c, a->base, v);
+        parse_layers(a->c, st, v, &a->u);
         return;
     }
     if (strcmp(name, "background-size") == 0) { if (!parse_fit(v, &st->background_size)) st->background_size = FIT_NONE; return; }
@@ -1997,6 +2056,7 @@ static void apply(apply_t* a, const char* name, const char* v)
             return;
         st->background_image = parse_gradient(a->c, v, &a->u, st->color);
         st->background_url = parse_url(a->c, a->base, v);
+        parse_layers(a->c, st, v, &a->u);
         const char* slash = strchr(v, '/');
         while (slash != NULL && slash > v && slash[-1] != ' ' && slash[1] != ' ')
             slash = strchr(slash + 1, '/');             /* "/ cover", not a URL's */
@@ -2116,6 +2176,21 @@ static void apply(apply_t* a, const char* name, const char* v)
     /* Effects */
     if (strcmp(name, "box-shadow") == 0) { parse_shadows(v, &a->u, st->color, st->shadows, &st->shadow_count, false); return; }
     if (strcmp(name, "filter") == 0) { parse_filter(st, v, &a->u); return; }
+    if (strcmp(name, "backdrop-filter") == 0 || strcmp(name, "-webkit-backdrop-filter") == 0)
+    {
+        const char* q = skip(v);
+        const char* open = word_is(q, "blur") ? strchr(q, '(') : NULL;
+        const char* close = (open != NULL) ? strchr(open, ')') : NULL;
+        st->backdrop_blur = 0;
+        if (open != NULL && close != NULL && (size_t)(close - open) < 64U)
+        {
+            char inner[64];
+            memcpy(inner, open + 1, (size_t)(close - open - 1));
+            inner[close - open - 1] = '\0';
+            (void)parse_px(inner, &a->u, &st->backdrop_blur);
+        }
+        return;
+    }
     if (strcmp(name, "transform") == 0) { parse_transform(st, v, &a->u); return; }
     if (strcmp(name, "translate") == 0)
     {

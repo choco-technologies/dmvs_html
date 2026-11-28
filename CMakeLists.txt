@@ -70,6 +70,7 @@ dmod_add_library(${DMOD_MODULE_NAME} ${DMOD_MODULE_VERSION}
     src/layout.c
     src/paint.c
     src/svg.c
+    src/bake.c
     src/script.c
     src/build.c
     src/anim.c

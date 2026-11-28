@@ -354,6 +354,9 @@ typedef struct
     int32_t     positions[DMVSI_MAX_STOPS];         /* 1/100 %, -1: not given */
 } gradient_t;
 
+#define MAX_BG_LAYERS       8u                  /* Gradient layers of a background kept for baking */
+
+
 typedef struct var var_t;
 struct var
 {
@@ -429,7 +432,11 @@ struct style
     shadow_t    drops[MAX_SHADOWS];                 /* filter: drop-shadow() */
     uint8_t     drop_count;
     int32_t     blur;                               /* filter: blur(), its standard deviation */
+    int32_t     backdrop_blur;                      /* backdrop-filter: blur() */
     len_t       translate_x, translate_y;
+    int32_t     rotate;                             /* transform: rotate(), 1/100 degree, clockwise */
+    gradient_t* layers[MAX_BG_LAYERS];                 /* Every gradient layer of background(-image), the first on top (bake.c) */
+    uint8_t     layer_count;
 
     const char* content;                            /* ::before, ::after */
     size_t      content_length;
@@ -553,6 +560,12 @@ bool    node_is(const node_t* n, const char* tag);
 /* Inline <svg> (svg.c): its intrinsic size; its subtree written into an SVG file of the box's size (px) */
 bool    svg_size(const node_t* n, int32_t* w, int32_t* h);
 char*   svg_export(conv_t* c, const node_t* n, int32_t width, int32_t height);
+
+/* bake.c: an element dmview cannot draw (turned) that nothing changes - drawn once into an SVG file, shown as an image */
+bool    bake_wanted(const node_t* n);
+char*   bake_export(conv_t* c, const node_t* n, int32_t margin);
+int32_t bake_margin(const node_t* n);
+bool    bake_opaque(const node_t* n);
 
 /* css.c */
 void    css_parse(conv_t* c, const char* text, size_t length, const char* base, uint32_t layer);
