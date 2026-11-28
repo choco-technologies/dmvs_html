@@ -923,6 +923,8 @@ static int32_t intrinsic_items(conv_t* c, node_t* n, bool max_content)
     return max32(best, max_content ? line : word);
 }
 
+static int32_t intrinsic_content(conv_t* c, node_t* n, bool max_content);
+
 static int32_t intrinsic(conv_t* c, node_t* n, bool max_content)
 {
     if (n->kind != NODE_ELEMENT || n->style == NULL)
@@ -930,15 +932,21 @@ static int32_t intrinsic(conv_t* c, node_t* n, bool max_content)
     int32_t* cache = max_content ? &n->box.max_content : &n->box.min_content;
     if (*cache != AUTO_SIZE && *cache != 0)
         return *cache;
+    resolve_edges(n, 0);
+    int32_t fixed = size_of(n, n->style->width, AUTO_SIZE, edges_x(n));
+    int32_t w = (fixed != AUTO_SIZE) ? fixed : intrinsic_content(c, n, max_content);
+    *cache = (w == 0) ? 1 : w;          /* 0 marks "not yet" */
+    return w;
+}
+
+/* n's intrinsic width from what it holds (border box) - whatever its width property says */
+static int32_t intrinsic_content(conv_t* c, node_t* n, bool max_content)
+{
+    if (n->kind != NODE_ELEMENT || n->style == NULL)
+        return 0;
     style_t* st = n->style;
     resolve_edges(n, 0);
     int32_t e = edges_x(n);
-    int32_t fixed = size_of(n, st->width, AUTO_SIZE, e);
-    if (fixed != AUTO_SIZE)
-    {
-        *cache = fixed;
-        return fixed;
-    }
     int32_t content = 0, rw, rh;
     if (replaced_size(c, n, &rw, &rh))
         content = rw;
@@ -1008,9 +1016,7 @@ static int32_t intrinsic(conv_t* c, node_t* n, bool max_content)
             content = intrinsic_items(c, n, max_content);
     }
     resolve_edges(n, 0);
-    int32_t w = clamp_width(n, content + e, AUTO_SIZE);
-    *cache = (w == 0) ? 1 : w;          /* 0 marks "not yet" */
-    return w;
+    return clamp_width(n, content + e, AUTO_SIZE);
 }
 
 /* ---- Block flow ---- */
@@ -1239,7 +1245,7 @@ static int32_t layout_flex(conv_t* c, node_t* n, int32_t x0, int32_t y0, int32_t
         else if (overflow != OVERFLOW_VISIBLE)
             f->min = e;
         else if (row)
-            f->min = (main_size != AUTO_SIZE) ? min32(main_size, intrinsic(c, k, false)) : intrinsic(c, k, false);
+            f->min = (main_size != AUTO_SIZE) ? min32(main_size, intrinsic_content(c, k, false)) : intrinsic(c, k, false);
         else
             f->min = min32(f->base, (main_size != AUTO_SIZE) ? main_size : f->base);
         if (f->min == AUTO_SIZE)
