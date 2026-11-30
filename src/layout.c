@@ -144,17 +144,25 @@ typedef struct
     int32_t     ascent, descent;        /* 1/64 px */
 } metrics_t;
 
-static metrics_t metrics(conv_t* c, style_t* st)
+/* The metrics of a line of the font as browsers have them (each rounded to a whole pixel), the line gap included in `gap` */
+static metrics_t metrics_gap(conv_t* c, style_t* st, int32_t* gap)
 {
     metrics_t m = { 0, 0 };
-    dmvsi_font_info_t info;
+    int32_t a = 0, d = 0, g = 0;
     dmvsi_font_t f = style_font(c, st);
-    if (f != NULL && dmvsi_font_info(f, &info) == 0)
+    if (f != NULL && dmvsi_font_line(f, &a, &d, &g) == 0)
     {
-        m.ascent = info.ascent * U;
-        m.descent = info.descent * U;
+        m.ascent = a * U;
+        m.descent = d * U;
     }
+    if (gap != NULL)
+        *gap = g * U;
     return m;
+}
+
+static metrics_t metrics(conv_t* c, style_t* st)
+{
+    return metrics_gap(c, st, NULL);
 }
 
 static int32_t line_height(conv_t* c, style_t* st)
@@ -167,8 +175,9 @@ static int32_t line_height(conv_t* c, style_t* st)
             return st->line_height;
         default:
         {
-            metrics_t m = metrics(c, st);
-            return m.ascent + m.descent;
+            int32_t gap = 0;
+            metrics_t m = metrics_gap(c, st, &gap);
+            return m.ascent + m.descent + gap;          /* normal: as browsers, with the font's line gap */
         }
     }
 }
@@ -418,8 +427,10 @@ static void inline_items(items_t* it, node_t* parent, int32_t avail, int32_t cb_
                 (void)add_item(it, IT_ABSOLUTE, n, st);
             continue;
         }
-        if (node_is(n, "br"))
+        if (node_is(n, "br") || (measure && block_level(n)))
         {
+            /* A block among inline content (measured for an intrinsic width) is a line of its own: it ends the line before it -
+             * its own width is the caller's (intrinsic() takes the widest of the blocks) */
             (void)add_item(it, IT_BREAK, n, st);
             it->space_before = true;
             continue;
@@ -912,6 +923,8 @@ static int32_t intrinsic_items(conv_t* c, node_t* n, bool max_content)
     return max32(best, max_content ? line : word);
 }
 
+static int32_t intrinsic_content(conv_t* c, node_t* n, bool max_content);
+
 static int32_t intrinsic(conv_t* c, node_t* n, bool max_content)
 {
     if (n->kind != NODE_ELEMENT || n->style == NULL)
@@ -919,15 +932,21 @@ static int32_t intrinsic(conv_t* c, node_t* n, bool max_content)
     int32_t* cache = max_content ? &n->box.max_content : &n->box.min_content;
     if (*cache != AUTO_SIZE && *cache != 0)
         return *cache;
+    resolve_edges(n, 0);
+    int32_t fixed = size_of(n, n->style->width, AUTO_SIZE, edges_x(n));
+    int32_t w = (fixed != AUTO_SIZE) ? fixed : intrinsic_content(c, n, max_content);
+    *cache = (w == 0) ? 1 : w;          /* 0 marks "not yet" */
+    return w;
+}
+
+/* n's intrinsic width from what it holds (border box) - whatever its width property says */
+static int32_t intrinsic_content(conv_t* c, node_t* n, bool max_content)
+{
+    if (n->kind != NODE_ELEMENT || n->style == NULL)
+        return 0;
     style_t* st = n->style;
     resolve_edges(n, 0);
     int32_t e = edges_x(n);
-    int32_t fixed = size_of(n, st->width, AUTO_SIZE, e);
-    if (fixed != AUTO_SIZE)
-    {
-        *cache = fixed;
-        return fixed;
-    }
     int32_t content = 0, rw, rh;
     if (replaced_size(c, n, &rw, &rh))
         content = rw;
@@ -978,15 +997,26 @@ static int32_t intrinsic(conv_t* c, node_t* n, bool max_content)
                     content = max32(content, w + k->box.m[1] + k->box.m[3]);
                 }
             }
-            content = max32(content, intrinsic_items(c, n, max_content));
+            /* Inline content beside the blocks (text that is not only white space, an inline element) is a line of its own; without
+             * it the items of the blocks inside must not be counted again as one line (their text side by side) */
+            bool inline_content = false;
+            for (node_t* k = n->first; k != NULL && !inline_content; k = k->next)
+            {
+                if (!displayed(k) || block_level(k) || (k->kind == NODE_ELEMENT && out_of_flow(k->style)))
+                    continue;
+                if (k->kind == NODE_ELEMENT)
+                    inline_content = true;
+                for (size_t i = 0; k->kind == NODE_TEXT && k->text != NULL && i < k->length && !inline_content; i++)
+                    inline_content = k->text[i] != ' ' && k->text[i] != '\n' && k->text[i] != '\t' && k->text[i] != '\r';
+            }
+            if (inline_content)
+                content = max32(content, intrinsic_items(c, n, max_content));
         }
         else
             content = intrinsic_items(c, n, max_content);
     }
     resolve_edges(n, 0);
-    int32_t w = clamp_width(n, content + e, AUTO_SIZE);
-    *cache = (w == 0) ? 1 : w;          /* 0 marks "not yet" */
-    return w;
+    return clamp_width(n, content + e, AUTO_SIZE);
 }
 
 /* ---- Block flow ---- */
@@ -1001,6 +1031,30 @@ static int32_t collapse(int32_t a, int32_t b)
 }
 
 /* The children of n (block flow) from content position (x0, y0); returns the content height */
+/*
+ * A child's margin is n's own (collapses through it) - the last one's bottom margin (`bottom`) or the first one's top margin -
+ * when n is a block in a block flow with nothing between them on that side (no padding or border; at the bottom, an auto
+ * height) and n does not lay out a formatting context of its own (not a flex / grid container or item, not positioned out
+ * of flow, not scrolling) - and is not the element the view is made of.
+ */
+static bool margin_escapes(const conv_t* c, const node_t* n, bool bottom)
+{
+    const style_t* st = n->style;
+    const node_t* p = n->parent;
+    int side = bottom ? 2 : 0;
+    if (st == NULL || st->display != DISPLAY_BLOCK || n->box.p[side] != 0 || n->box.b[side] != 0)
+        return false;
+    if (bottom && st->height.kind == LEN_SET)
+        return false;
+    if (out_of_flow(st) || st->overflow_x != OVERFLOW_VISIBLE || st->overflow_y != OVERFLOW_VISIBLE)
+        return false;
+    if (p == NULL || p->kind != NODE_ELEMENT || p->style == NULL || is_flex(p->style) || is_grid(p->style))
+        return false;
+    if (c->options != NULL && c->options->root != NULL && n->id != NULL && strcmp(n->id, c->options->root) == 0)
+        return false;           /* The element the view is made of is the view's edge */
+    return !node_is(n, "html") && !node_is(n, "body");
+}
+
 static int32_t layout_blocks(conv_t* c, node_t* n, int32_t x0, int32_t y0, int32_t cw, int32_t ch, bool* first_baseline_set)
 {
     int32_t y = 0, prev_margin = 0;
@@ -1055,6 +1109,12 @@ static int32_t layout_blocks(conv_t* c, node_t* n, int32_t x0, int32_t y0, int32
         else if (auto_l)
             x = x0 + free + k->box.m[3];
         int32_t gap = any ? collapse(prev_margin, k->box.m[0]) : k->box.m[0];
+        if (!any && margin_escapes(c, n, false))
+        {
+            /* The first child's top margin collapses through n's top (CSS 2, 8.3.1): n's, outside n */
+            n->box.m[0] = collapse(n->box.m[0], k->box.m[0]);
+            gap = 0;
+        }
         k->box.x = x;
         k->box.y = y0 + y + gap;
         k->box.container = n;
@@ -1067,6 +1127,12 @@ static int32_t layout_blocks(conv_t* c, node_t* n, int32_t x0, int32_t y0, int32
         prev_margin = k->box.m[2];
         any = true;
         k = k->next;
+    }
+    if (any && margin_escapes(c, n, true))
+    {
+        /* The last child's bottom margin collapses through n's (CSS 2, 8.3.1): it is n's, outside n's height */
+        n->box.m[2] = collapse(n->box.m[2], prev_margin);
+        return y;
     }
     return y + prev_margin;
 }
@@ -1179,7 +1245,7 @@ static int32_t layout_flex(conv_t* c, node_t* n, int32_t x0, int32_t y0, int32_t
         else if (overflow != OVERFLOW_VISIBLE)
             f->min = e;
         else if (row)
-            f->min = (main_size != AUTO_SIZE) ? min32(main_size, intrinsic(c, k, false)) : intrinsic(c, k, false);
+            f->min = (main_size != AUTO_SIZE) ? min32(main_size, intrinsic_content(c, k, false)) : intrinsic(c, k, false);
         else
             f->min = min32(f->base, (main_size != AUTO_SIZE) ? main_size : f->base);
         if (f->min == AUTO_SIZE)
@@ -1468,9 +1534,9 @@ static int32_t layout_grid(conv_t* c, node_t* n, int32_t x0, int32_t y0, int32_t
                 heights[place_row[i]] = max32(heights[place_row[i]], k->box.h + k->box.m[0] + k->box.m[2]);
         }
         if (pass == 0 && ch != AUTO_SIZE && rows > 0 &&
-            (st->align_content == ALIGN_NORMAL || st->align_content == ALIGN_STRETCH))
+            (st->align_content == ALIGN_AUTO || st->align_content == ALIGN_NORMAL || st->align_content == ALIGN_STRETCH))
         {
-            /* Auto rows share what is left of a definite height */
+            /* Auto rows share what is left of a definite height (align-content: normal - also when not given, AUTO) */
             int32_t total = row_gap * (int32_t)(rows - 1U);
             for (uint32_t i = 0; i < rows; i++)
                 total += heights[i];
@@ -1558,6 +1624,18 @@ static void layout_box(conv_t* c, node_t* n, int32_t w, int32_t forced_h, int32_
             blocks = displayed(k) && block_level(k);
         content_h = blocks ? layout_blocks(c, n, x0, y0, cw, ch, &baseline_set)
                            : layout_inline(c, n, n->first, NULL, x0, y0, cw, ch, &baseline_set);
+        if (ch != AUTO_SIZE && content_h < ch && node_is(n, "button"))
+        {
+            /* A button centres what it holds vertically (as browsers lay it out): laid out again, lower by half of what is left */
+            int32_t down = (ch - content_h) / 2;
+            n->box.frags = NULL;
+            n->box.last_frag = NULL;
+            n->box.baseline = AUTO_SIZE;
+            baseline_set = false;
+            content_h = blocks ? layout_blocks(c, n, x0, y0 + down, cw, ch, &baseline_set)
+                               : layout_inline(c, n, n->first, NULL, x0, y0 + down, cw, ch, &baseline_set);
+            content_h += down;
+        }
     }
     n->box.content_w = cw;
     n->box.content_h = content_h;
