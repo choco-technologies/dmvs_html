@@ -1345,6 +1345,7 @@ static uint32_t look_of(const node_t* e)
     uint32_t h = 2166136261u;
     h = mix(h, (int32_t)st->color);
     h = mix(h, (int32_t)st->background);
+    h = mix(h, st->backdrop_blur);
     h = mix(h, e->box.w);
     h = mix(h, e->box.h);
     for (int i = 0; i < 4; i++)

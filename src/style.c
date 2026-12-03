@@ -2182,7 +2182,7 @@ static void apply(apply_t* a, const char* name, const char* v)
         const char* open = word_is(q, "blur") ? strchr(q, '(') : NULL;
         const char* close = (open != NULL) ? strchr(open, ')') : NULL;
         st->backdrop_blur = 0;
-        if (open != NULL && close != NULL && (size_t)(close - open) < 64U)
+        if (open != NULL && close != NULL && *skip(close + 1) == '\0' && (size_t)(close - open) < 64U)
         {
             char inner[64];
             memcpy(inner, open + 1, (size_t)(close - open - 1));

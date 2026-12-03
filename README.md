@@ -189,8 +189,8 @@ the view is the viewport, or the element the options name (`-r`).
 - Floats, tables (laid out as blocks), multi-line flex (`flex-wrap`),
   explicit grid placement (only spans), `position: sticky` (relative).
 - Rounded clipping: `overflow: hidden` with `border-radius` clips to the
-  rectangle; transforms other than `translate()`; `backdrop-filter`,
-  filters other than `blur()` and `drop-shadow()`.
+  rectangle; transforms other than `translate()`; backdrop filters other
+  than a single `blur()`, and filters other than `blur()` and `drop-shadow()`.
 - Kerning (as dmview); text is a little narrower or wider than a browser's.
 
 `DMVS_HTML_DUMP=<file>` writes every element's box (JSON) - to compare the

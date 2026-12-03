@@ -48,9 +48,6 @@ static bool displayed(const node_t* n)
 
 static bool positioned(const style_t* st) { return st->position != POSITION_STATIC; }
 
-#define BACKDROP_OPAQUE_BLUR    (10 * U)            /* backdrop-filter: blur() at least this ... */
-#define BACKDROP_OPAQUE_ALPHA   192u                /* ... behind a background at least this opaque: painted opaque */
-
 static bool clips(const style_t* st)
 {
     return st->overflow_x != OVERFLOW_VISIBLE || st->overflow_y != OVERFLOW_VISIBLE;
@@ -79,7 +76,7 @@ static bool has_z(const node_t* n)
 static bool is_layer(const node_t* n)
 {
     const style_t* st = n->style;
-    return positioned(st) || has_z(n) || st->opacity < 255 || transformed(st) || st->blur > 0 || st->drop_count > 0;
+    return positioned(st) || has_z(n) || st->opacity < 255 || transformed(st) || st->blur > 0 || st->drop_count > 0 || st->backdrop_blur > 0;
 }
 
 static void check(painter_t* p, int status)
@@ -417,6 +414,11 @@ static void paint_box(painter_t* p, const style_t* st, dmvsi_rect_t r, const int
     int32_t radius = whole_view(p, &r) ? 0 : radius_of(st, r.w, r.h);
     if (outer)
         paint_outer_shadows(p, st, r);
+    if (!p->shadow && st->backdrop_blur > 0)
+    {
+        const dmvsi_backdrop_t backdrop = { r, st->backdrop_blur, radius };
+        check(p, dmvsi_add_backdrop(p->c->doc, &backdrop));
+    }
 
     dmvsi_paint_t paint;
     memset(&paint, 0, sizeof(paint));
@@ -431,11 +433,6 @@ static void paint_box(painter_t* p, const style_t* st, dmvsi_rect_t r, const int
     if ((st->background >> 24) != 0 && st != p->canvas && !covered)
     {
         paint.color = st->background;
-        /* backdrop-filter: blur() is not drawn (what is behind is not known while the page is converted): what a strong blur
-         * leaves of it behind a nearly opaque background is a faint, even tint - the background is painted opaque instead of
-         * letting what is behind show through sharp */
-        if (st->backdrop_blur >= BACKDROP_OPAQUE_BLUR && (paint.color >> 24) >= BACKDROP_OPAQUE_ALPHA)
-            paint.color |= 0xFF000000u;
         fill(p, r, radius, &paint, st);
     }
     if (st->background_url != NULL && st != p->canvas && !p->shadow)
