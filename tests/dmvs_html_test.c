@@ -31,6 +31,8 @@ static const dmvsi_node_t* find(const dmvsi_node_t* n, uint8_t kind, const char*
     {
         if (n->kind == kind)
         {
+            if (kind == DMVSI_NODE_BACKDROP)
+                return n;
             if (kind == DMVSI_NODE_TEXT && text != NULL && strcmp(n->u.text.text, text) == 0)
                 return n;
             if (kind == DMVSI_NODE_RECT && r != NULL && dist(n->u.fill.rect.x, r->x) <= TOLERANCE &&
@@ -955,5 +957,32 @@ DMOD_TEST_STEP(dmvs_html_converts_images_the_application_chooses)
     DMOD_TEST_EXPECT_TRUE(small != NULL && small->u.image.var == cover && small->u.image.width == DMVSI_PX(40));
     DMOD_TEST_EXPECT_TRUE(other != NULL && other->u.image.var == row);
     DMOD_TEST_EXPECT_TRUE(plain != NULL && plain->u.image.var == 0);
+    dmvsi_free(doc);
+}
+
+
+DMOD_TEST_STEP(dmvs_html_paints_the_backdrop_before_the_translucent_background)
+{
+    int status = -1;
+    DMOD_TEST_EXPECT_TRUE(write_file(TEST_FILE("backdrop.html"),
+        "<!DOCTYPE html><html><head><style>"
+        "body { margin: 0 } #screen { width: 120px; height: 80px }"
+        "#glass { position: absolute; left: 10px; top: 10px; width: 80px; height: 60px;"
+        "border-radius: 6px; background: #112233ee; backdrop-filter: blur(12px); }"
+        "</style></head><body><div id=\"screen\"><div id=\"glass\"></div></div></body></html>"));
+    dmvsi_doc_t doc = convert(TEST_FILE("backdrop.html"), "screen", 0, 0, &status);
+    DMOD_TEST_EXPECT_EQ(status, 0);
+    if (doc == NULL)
+        return;
+
+    const dmvsi_node_t* blur = find(dmvsi_root(doc)->first, DMVSI_NODE_BACKDROP, NULL, NULL);
+    DMOD_TEST_EXPECT_TRUE(blur != NULL);
+    if (blur != NULL)
+    {
+        DMOD_TEST_EXPECT_EQ(blur->u.backdrop.sigma, DMVSI_PX(12));
+        DMOD_TEST_EXPECT_EQ(blur->u.backdrop.radius, DMVSI_PX(6));
+        DMOD_TEST_EXPECT_TRUE(blur->next != NULL && blur->next->kind == DMVSI_NODE_RECT &&
+                              blur->next->u.fill.paint.color == 0xEE112233U);
+    }
     dmvsi_free(doc);
 }
