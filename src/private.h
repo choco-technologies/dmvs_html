@@ -124,6 +124,7 @@ typedef struct
 {
     dmvsi_var_t     bind[DMVSI_BIND_COUNT];
     dmvsi_handler_t click;
+    dmvsi_handler_t long_press;
     dmvsi_handler_t scrolled;                       /* It scrolls (overflow): run when it was scrolled */
     dmvsi_var_t     text;                           /* The text it shows is this variable's (0: its own) ... */
     dmvsi_var_t     number;                         /* ... and the number it is (1/1000: parseFloat(innerText)) */

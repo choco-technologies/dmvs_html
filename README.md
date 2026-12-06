@@ -121,6 +121,7 @@ up.addEventListener('click', () =>               // parseFloat(innerText): the n
 - **Clicks.** `addEventListener('click', ...)`, `el.onclick = ...` and
   `onclick="..."` are a click handler. `this` is the element, and
   `el.click()` runs its handlers.
+- **Press and hold.** `el.oncontextmenu = ...` and `addEventListener('contextmenu', ...)` compile to a dmview `LONG` handler.
 - **Scrolling.** An element that scrolls (`overflow-y: auto` / `scroll`,
   or `overflow-x` across: pages side by side) and has an `id`:
   `addEventListener('scroll', ...)` runs when it was scrolled (dmview's

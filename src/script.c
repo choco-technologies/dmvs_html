@@ -31,7 +31,7 @@
 #define MAX_HANDLES         512u
 #define MAX_PLACES          512u
 #define MAX_HELD            64u
-#define MAX_CLICKS          256u
+#define MAX_POINTER_LISTENERS 256u
 #define MAX_SCROLLS         8u
 #define MAX_CLICK_CALLS     8u
 #define MAX_MODS            512u
@@ -94,15 +94,16 @@ typedef struct
     uint32_t        count;
 } scroll_t;
 
-/* What clicking an element does: its onclick, then its listeners - a handler made at the end */
+/* A click or context menu: the assigned handler, then the listeners. */
 typedef struct
 {
     node_t*         element;
     dmvsi_handler_t handler;
-    dmvsi_handler_t onclick;
+    dmvsi_handler_t assigned;
+    bool            context_menu;
     dmvsi_handler_t calls[MAX_CLICK_CALLS];
     uint32_t        count;
-} click_t;
+} pointer_listener_t;
 
 /* A change a script makes, and what it does to the element (when laid out) */
 typedef struct
@@ -174,8 +175,8 @@ typedef struct
     uint32_t            place_count;
     held_t              held[MAX_HELD];
     uint32_t            held_count;
-    click_t             clicks[MAX_CLICKS];
-    uint32_t            click_count;
+    pointer_listener_t  pointer_listeners[MAX_POINTER_LISTENERS];
+    uint32_t            pointer_listener_count;
     scroll_t            scrolls[MAX_SCROLLS];
     uint32_t            scroll_count;
     change_t            changes[MAX_MODS];
@@ -576,38 +577,39 @@ static const char* chars_of(script_t* sc)
 
 /* ---- Clicks ---- */
 
-static click_t* click_of(script_t* sc, node_t* e)
+static pointer_listener_t* pointer_listener_of(script_t* sc, node_t* e, bool context_menu)
 {
-    for (uint32_t i = 0; i < sc->click_count; i++)
+    for (uint32_t i = 0; i < sc->pointer_listener_count; i++)
     {
-        if (sc->clicks[i].element == e)
-            return &sc->clicks[i];
+        if (sc->pointer_listeners[i].element == e && sc->pointer_listeners[i].context_menu == context_menu)
+            return &sc->pointer_listeners[i];
     }
-    if (sc->click_count >= MAX_CLICKS)
+    if (sc->pointer_listener_count >= MAX_POINTER_LISTENERS)
         return NULL;
-    click_t* k = &sc->clicks[sc->click_count];
+    pointer_listener_t* k = &sc->pointer_listeners[sc->pointer_listener_count];
     memset(k, 0, sizeof(*k));
     k->element = e;
+    k->context_menu = context_menu;
     k->handler = dmvsi_new_handler(sc->c->doc);
     if (k->handler == 0)
         return NULL;
-    sc->click_count++;
+    sc->pointer_listener_count++;
     return k;
 }
 
 static bool listened(const script_t* sc, const node_t* e)
 {
-    for (uint32_t i = 0; i < sc->click_count; i++)
+    for (uint32_t i = 0; i < sc->pointer_listener_count; i++)
     {
-        if (sc->clicks[i].element == e && (sc->clicks[i].count > 0 || sc->clicks[i].onclick != 0))
+        if (sc->pointer_listeners[i].element == e && (sc->pointer_listeners[i].count > 0 || sc->pointer_listeners[i].assigned != 0))
             return true;
     }
     return false;
 }
 
-static int add_listener(script_t* sc, node_t* e, const dmvs_js_value_t* fn)
+static int add_pointer_listener(script_t* sc, node_t* e, const dmvs_js_value_t* fn, bool context_menu)
 {
-    click_t* k = click_of(sc, e);
+    pointer_listener_t* k = pointer_listener_of(sc, e, context_menu);
     if (k == NULL || k->count >= MAX_CLICK_CALLS)
     {
         report(sc, "too many listeners - not converted");
@@ -1025,8 +1027,8 @@ static int host_set(void* ctx, dmvs_js_compiler_t js, const dmvs_js_value_t* obj
         set_text(sc, e, value);
         return 0;
     }
-    if (strcmp(name, "onclick") == 0)
-        return add_listener(sc, e, value);
+    if (strcmp(name, "onclick") == 0 || strcmp(name, "oncontextmenu") == 0)
+        return add_pointer_listener(sc, e, value, strcmp(name, "oncontextmenu") == 0);
     return -ENOTSUP;
 }
 
@@ -1188,16 +1190,16 @@ static int host_call(void* ctx, dmvs_js_compiler_t js, const dmvs_js_value_t* ob
         const char* type = static_text(sc, &args[0]);
         if (type != NULL && strcmp(type, "scroll") == 0)
             return add_scroll_listener(sc, e, &args[1]);
-        if (type == NULL || strcmp(type, "click") != 0)
+        if (type == NULL || (strcmp(type, "click") != 0 && strcmp(type, "contextmenu") != 0))
         {
-            report(sc, "a listener of what is not a click or a scroll - not converted");
+            report(sc, "unsupported event listener");
             return 0;
         }
-        return add_listener(sc, e, &args[1]);
+        return add_pointer_listener(sc, e, &args[1], strcmp(type, "contextmenu") == 0);
     }
     if (strcmp(method, "click") == 0)
     {
-        click_t* k = click_of(sc, e);
+        pointer_listener_t* k = pointer_listener_of(sc, e, false);
         if (k != NULL)
             emit_call(sc, k->handler);      /* What clicking it does, here */
         return 0;
@@ -1950,9 +1952,9 @@ static int lay_out_changes(script_t* sc)
         if (first)
             status = make_variants(sc, ch->element, ch, c->has_active && listened(sc, ch->element));
     }
-    for (uint32_t i = 0; i < sc->click_count && status == 0; i++)
+    for (uint32_t i = 0; i < sc->pointer_listener_count && status == 0; i++)
     {
-        node_t* e = sc->clicks[i].element;
+        node_t* e = sc->pointer_listeners[i].element;
         if (c->has_active && listened(sc, e) && (e->dynamic == NULL || e->dynamic->variant_count == 0))
             status = make_variants(sc, e, NULL, true);
     }
@@ -1984,7 +1986,7 @@ static void put_call(script_t* sc, dmvsi_handler_t h)
     sc->actions[sc->action_count++].handler = h;
 }
 
-/* The handlers made at the end: the changes', the clicks' */
+/* The handlers made at the end: the changes', the pointer_listeners' */
 static int make_handlers(script_t* sc)
 {
     for (uint32_t i = 0; i < sc->place_count; i++)
@@ -2010,20 +2012,25 @@ static int make_handlers(script_t* sc)
         if (dmvsi_set_handler(sc->c->doc, h->handler, sc->actions, sc->action_count) != 0)
             return -EINVAL;
     }
-    for (uint32_t i = 0; i < sc->click_count; i++)
+    for (uint32_t i = 0; i < sc->pointer_listener_count; i++)
     {
-        click_t* k = &sc->clicks[i];
-        uint32_t n = (k->onclick != 0) ? 1U : 0U;
+        pointer_listener_t* k = &sc->pointer_listeners[i];
+        uint32_t n = (k->assigned != 0) ? 1U : 0U;
         sc->action_count = 0;
-        if (k->onclick != 0)
-            put_call(sc, k->onclick);
+        if (k->assigned != 0)
+            put_call(sc, k->assigned);
         for (uint32_t j = 0; j < k->count; j++, n++)
             put_call(sc, k->calls[j]);
         if (dmvsi_set_handler(sc->c->doc, k->handler, sc->actions, sc->action_count) != 0)
             return -EINVAL;
         node_t* e = k->element;
         if (n > 0 && e->style != NULL && e->style->display != DISPLAY_NONE && dynamic_of(sc, e) != NULL)
-            e->dynamic->click = k->handler;
+        {
+            if (k->context_menu)
+                e->dynamic->long_press = k->handler;
+            else
+                e->dynamic->click = k->handler;
+        }
     }
     /* A scrolled element's: where it is now, then its listeners */
     for (uint32_t i = 0; i < sc->scroll_count; i++)
@@ -2226,9 +2233,9 @@ int script_compile(conv_t* c)
         node_t* e = programs->list[i].element;
         if (e == NULL)
             continue;
-        click_t* k = click_of(sc, e);
+        pointer_listener_t* k = pointer_listener_of(sc, e, false);
         if (k != NULL)
-            k->onclick = dmvs_js_compile_handler(sc->js, programs->list[i].ast, handle(sc, H_ELEMENT, e, 0));
+            k->assigned = dmvs_js_compile_handler(sc->js, programs->list[i].ast, handle(sc, H_ELEMENT, e, 0));
     }
     if (status == 0)
         status = dmvs_js_finish(sc->js);

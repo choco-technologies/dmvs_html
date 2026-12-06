@@ -141,6 +141,8 @@ static bool begin_dynamic(painter_t* p, const node_t* n)
     }
     if (n->dynamic->click != 0)
         check(p, dmvsi_on_click(p->c->doc, n->dynamic->click));
+    if (n->dynamic->long_press != 0)
+        check(p, dmvsi_on_long(p->c->doc, n->dynamic->long_press));
     return true;
 }
 
